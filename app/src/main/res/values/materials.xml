@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="other_material">Other material</string>
+    <string-array name="building_materials">
+        <item>Select a material</item>
+        <item>Cement</item>
+        <item>Sand</item>
+        <item>Bricks</item>
+        <item>Stone Chips</item>
+        <item>TMT Steel Bars</item>
+        <item>Manufactured Sand (M-Sand)</item>
+        <item>Gravel</item>
+        <item>Concrete Blocks</item>
+        <item>Ready-Mix Concrete</item>
+        <item>Binding Wire</item>
+        <item>@string/other_material</item>
+        <item>AAC Blocks</item>
+        <item>Admixture</item>
+        <item>Aluminium Sections</item>
+        <item>Asphalt</item>
+        <item>Bitumen</item>
+        <item>Brick Chips</item>
+        <item>Building Stone</item>
+        <item>Ceramic Tiles</item>
+        <item>Concrete Pipes</item>
+        <item>Copper Pipes</item>
+        <item>CPVC Pipes</item>
+        <item>Crushed Stone Aggregate</item>
+        <item>Damp-Proof Membrane</item>
+        <item>Electrical Conduit</item>
+        <item>Electrical Wire</item>
+        <item>Fibre Cement Boards</item>
+        <item>Fill Soil</item>
+        <item>Fly Ash</item>
+        <item>Fly Ash Bricks</item>
+        <item>Galvanised Steel Pipes</item>
+        <item>Geotextile</item>
+        <item>Glass</item>
+        <item>Granite</item>
+        <item>Granular Sub-Base (GSB)</item>
+        <item>Grout</item>
+        <item>Gypsum Boards</item>
+        <item>Gypsum Plaster</item>
+        <item>HDPE Pipes</item>
+        <item>Insulation</item>
+        <item>Joint Sealant</item>
+        <item>Lime</item>
+        <item>Marble</item>
+        <item>MDF Boards</item>
+        <item>Mild Steel Sections</item>
+        <item>Nails and Screws</item>
+        <item>Paint</item>
+        <item>Particle Boards</item>
+        <item>Paver Blocks</item>
+        <item>Plaster Sand</item>
+        <item>Plywood</item>
+        <item>Primer</item>
+        <item>PVC Pipes</item>
+        <item>Rebar Mesh</item>
+        <item>Roofing Sheets</item>
+        <item>Roof Tiles</item>
+        <item>Sanitaryware</item>
+        <item>Shuttering Plywood</item>
+        <item>Stone Dust</item>
+        <item>Tile Adhesive</item>
+        <item>Timber</item>
+        <item>UPVC Pipes</item>
+        <item>Vitrified Tiles</item>
+        <item>Wall Putty</item>
+        <item>Waterproofing Compound</item>
+        <item>Waterproofing Membrane</item>
+        <item>Water Tanks</item>
+        <item>Wet Mix Macadam (WMM)</item>
+    </string-array>
+</resources>

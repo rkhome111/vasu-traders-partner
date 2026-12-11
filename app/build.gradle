@@ -1,5 +1,18 @@
 plugins { id 'com.android.application' }
 
+if (file('google-services.json').isFile()) {
+    apply plugin: 'com.google.gms.google-services'
+} else {
+    def requireFirebaseConfig = tasks.register('requireFirebaseConfig') {
+        doLast {
+            throw new GradleException('Add the Firebase configuration for this package at app/google-services.json before building a release.')
+        }
+    }
+    tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+        dependsOn(requireFirebaseConfig)
+    }
+}
+
 def productionApi = providers.gradleProperty('tradersApiRoot').getOrElse('https://api.vasucabs.com')
 def debugApi = providers.gradleProperty('tradersDebugApiRoot').getOrElse(productionApi)
 def accountUrl = providers.gradleProperty('tradersAccountUrl').getOrElse('https://vasucabs.com/traders-account.html')
@@ -16,8 +29,8 @@ android {
         applicationId 'com.vasutraders.partner'
         minSdk 26
         targetSdk 36
-        versionCode 3
-        versionName '1.0.2'
+        versionCode 4
+        versionName '1.0.3'
         buildConfigField 'String', 'API_ROOT', groovy.json.JsonOutput.toJson(productionApi)
         buildConfigField 'String', 'ACCOUNT_URL', groovy.json.JsonOutput.toJson(accountUrl)
     }
@@ -44,4 +57,7 @@ android {
         }
     }
 }
-dependencies { implementation 'androidx.activity:activity:1.13.0' }
+dependencies {
+    implementation 'androidx.activity:activity:1.13.0'
+    implementation 'com.google.firebase:firebase-auth:25.0.0'
+}

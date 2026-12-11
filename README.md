@@ -4,13 +4,22 @@ This standalone Android Studio project builds `com.vasutraders.partner`. Partner
 
 ## Local emulator
 
-Run the loopback demo backend in the sibling `cab-api` project using `./scripts/run-traders-local.sh`.
+Register Android package `com.vasutraders.partner` in the Partner app’s Firebase project
+(`vasu-traders-partner`), add the signing certificate's SHA-1 and SHA-256 fingerprints,
+and place the downloaded configuration at `app/google-services.json`. Enable
+Phone sign-in and allow SMS to India in Firebase Authentication. Use the debug
+signing fingerprints when testing a debug build.
+
+Run the backend with the Traders database and Partner identity token configuration in
+[`cab-api/docs/traders-deployment.md`](../cab-api/docs/traders-deployment.md).
+To point the debug app at that backend on the Android emulator host, build with:
 
 ```sh
 ./gradlew -PtradersDebugApiRoot=http://10.0.2.2:8094 :app:assembleDebug
 ```
 
-The emulator APK is under `app/build/outputs/apk/debug`. Register with a sample mobile number and use demo code `123456` to set a password. Sign in again with the same mobile number and password. Manage catalog prices and delivery dates through the local Trade Admin page at `http://127.0.0.1:3000/tradeadmin.html`.
+The debug APK is under `app/build/outputs/apk/debug`. Use a Firebase test phone
+number and its configured code to exercise sign-in without sending real SMS.
 
 ## Google Play release
 
@@ -28,11 +37,11 @@ export TRADERS_UPLOAD_PASSWORD="$(cat "$signing_dir/password.txt")"
 
 The signed bundle is `app/build/outputs/bundle/release/app-release.aab`.
 Builds default to `https://api.vasucabs.com` and support another deployed HTTPS API
-origin via `-PtradersApiRoot`. Deploy the Traders password API and schema v2 first.
-SMS is used for account registration and password setup or recovery.
+origin via `-PtradersApiRoot`. Deploy the Traders API and schema v2 first. SMS verifies the mobile number for both sign-in and registration.
+Add the Play App Signing certificate fingerprints to Firebase for Play installs.
 
 Publish the Traders account page and use its `#privacy` and `#delete-account`
 links in Play Console. The app links to `https://vasucabs.com/traders-account.html`
 by default. Set `-PtradersAccountUrl` if you host the page on another domain.
-Provide a dedicated password-enabled partner account under App access and
+Provide a dedicated partner account under App access and
 complete the Data safety and store listing fields before submission.

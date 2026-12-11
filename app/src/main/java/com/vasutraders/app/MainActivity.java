@@ -5,7 +5,6 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
-import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -15,6 +14,15 @@ import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import com.google.firebase.FirebaseApp;
+import com.google.firebase.FirebaseException;
+import com.google.firebase.FirebaseTooManyRequestsException;
+import com.google.firebase.auth.FirebaseAuth;
+import com.google.firebase.auth.FirebaseAuthException;
+import com.google.firebase.auth.FirebaseAuthInvalidUserException;
+import com.google.firebase.auth.PhoneAuthCredential;
+import com.google.firebase.auth.PhoneAuthOptions;
+import com.google.firebase.auth.PhoneAuthProvider;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -25,6 +33,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Currency;
 import java.util.Locale;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 public final class MainActivity extends ComponentActivity {
@@ -32,13 +41,17 @@ public final class MainActivity extends ComponentActivity {
             CANVAS = 0xfff5f7f3, WHITE = 0xffffffff, STROKE = 0xffe0e8de;
     private static final String[] UNIT_NAMES = {"TON", "CFT", "KG", "TRACTOR", "TRUCK"};
     private static final String STOCK = "Inventory", ORDERS = "Orders";
+    private static final String IDENTITY_SIGN_IN = "/auth/identity/partner";
     private final TraderApi api = new TraderApi();
     private final java.util.concurrent.ExecutorService worker = Executors.newSingleThreadExecutor();
     private TraderSession storage;
     private JSONObject session;
     private LinearLayout root, body;
     private TextView status;
-    private boolean busy;
+    private boolean busy, busyWithCredential, authSubpage;
+    private int phoneAttempt;
+    private String requestedPhone, verificationId;
+    private boolean signupFlow, verifiedPhone, registrationForm;
     private String tab = "";
     private int page;
 
@@ -50,11 +63,51 @@ public final class MainActivity extends ComponentActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
                 if (busy) return;
-                if (session != null && !tab.equals(homeTab())) navigate(homeTab());
+                if (session == null && authSubpage) returnToLogin();
+                else if (session != null && !tab.equals(homeTab())) navigate(homeTab());
                 else { setEnabled(false); getOnBackPressedDispatcher().onBackPressed(); setEnabled(true); }
             }
         });
-        if (session == null) showAuth(false); else navigate(homeTab());
+        if (session == null) restoreAuthScreen(state);
+        else navigate(homeTab());
+    }
+
+    private void restoreAuthScreen(Bundle state) {
+        showAuth(state != null && state.getBoolean("signupFlow"));
+        FirebaseAuth auth = phoneAuth();
+        if (auth == null) return;
+        if (state == null) {
+            if (auth.getCurrentUser() != null) showVerifiedPhone(auth);
+            return;
+        }
+        requestedPhone = state.getString("requestedPhone");
+        verificationId = state.getString("verificationId");
+        if (state.getBoolean("verifiedPhone") && auth.getCurrentUser() != null) {
+            verifiedPhone = true;
+            if (state.getBoolean("registrationForm")) showRegistration(auth);
+            else showVerifiedPhone(auth);
+        } else if (requestedPhone != null && verificationId != null) {
+            showCode(auth, phoneAttempt, requestedPhone, verificationId, signupFlow);
+        }
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        if (session == null && requestedPhone != null && verificationId == null
+                && !busyWithCredential && !verifiedPhone) {
+            FirebaseAuth auth = phoneAuth();
+            if (auth != null) sendPhoneCode(auth, requestedPhone, signupFlow);
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (session != null) return;
+        state.putBoolean("signupFlow", signupFlow);
+        state.putBoolean("verifiedPhone", verifiedPhone);
+        state.putBoolean("registrationForm", registrationForm);
+        state.putString("requestedPhone", requestedPhone);
+        state.putString("verificationId", verificationId);
     }
 
     @Override protected void onDestroy() {
@@ -65,81 +118,205 @@ public final class MainActivity extends ComponentActivity {
     private String homeTab() { return STOCK; }
     private String token() { return session == null ? null : session.optString("token"); }
 
+    private FirebaseAuth phoneAuth() {
+        return FirebaseApp.getApps(this).isEmpty() ? null : FirebaseAuth.getInstance();
+    }
+
+    private void returnToLogin() {
+        FirebaseAuth auth = phoneAuth();
+        if (auth != null) auth.signOut();
+        showAuth(false);
+    }
+
     private void showAuth(boolean signup) {
-        if (signup) {
-            showPasswordSetup(true, "");
-            return;
-        }
+        phoneAttempt++;
+        busy = false;
+        authSubpage = signup;
+        signupFlow = signup;
+        verifiedPhone = false;
+        registrationForm = false;
+        requestedPhone = null;
+        verificationId = null;
         tab = "";
-        shell("Sign in", false);
+        shell(signup ? "Sign up" : "Login", false);
         LinearLayout card = card();
+        paragraph(card, signup ? "Verify your mobile number to register your business."
+                : "Enter the mobile number registered to your partner account.");
         EditText mobile = field(card, "Mobile number", "10-digit mobile number", InputType.TYPE_CLASS_PHONE, "");
         mobile.setAutofillHints(View.AUTOFILL_HINT_USERNAME);
-        EditText password = passwordField(card, false);
-        addButton(card, "Sign in", true, () -> {
-            String number = value(mobile);
-            String secret = password.getText().toString();
-            if (number.isEmpty()) { mobile.setError("Enter your mobile number."); return; }
-            if (secret.isEmpty()) { password.setError("Enter your password."); return; }
-            request("POST", "/auth/password", object("role", "PARTNER", "mobileNo", number, "password", secret),
-                    this::finishSignIn);
-        });
-        addButton(card, "Set or reset password", false, () -> showPasswordSetup(false, value(mobile)));
-        addButton(card, "Create an account", false, () -> showAuth(true));
-        addButton(card, "Privacy policy", false, () -> openAccountPage("#privacy"));
-    }
-
-    private void showPasswordSetup(boolean signup, String number) {
-        tab = "";
-        shell(signup ? "Create an account" : "Set or reset password", false);
-        LinearLayout card = card();
-        if (signup) heading(card, "Register your business");
-        paragraph(card, "We’ll send an SMS code to verify your mobile number.");
-        EditText mobile = field(card, "Mobile number", "10-digit mobile number", InputType.TYPE_CLASS_PHONE, number);
-        EditText name = signup ? field(card, "Business name", "", textInput(), "") : null;
-        EditText address = signup ? field(card, "Business address", "", addressInput(), "") : null;
-        EditText email = signup ? field(card, "Email (optional)", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, "") : null;
-        addButton(card, "Send verification code", true, () -> {
-            String input = value(mobile);
-            if (input.isEmpty()) { mobile.setError("Enter your mobile number."); return; }
-            if (signup && value(name).isEmpty()) { name.setError("Enter a name."); return; }
-            if (signup && value(address).isEmpty()) { address.setError("Enter an address."); return; }
-            JSONObject profile = signup ? object("name", value(name), "address", value(address), "email", value(email)) : object();
-            request("POST", "/auth/start", object("mobileNo", input, "role", "PARTNER", "signup", signup),
-                    response -> showCode(input, ((JSONObject) response).optString("challengeId"), profile, signup));
-        });
-        addButton(card, "Back to sign in", false, () -> showAuth(false));
-        addButton(card, "Privacy policy", false, () -> openAccountPage("#privacy"));
-    }
-
-    private void showCode(String mobile, String challenge, JSONObject profile, boolean signup) {
-        shell("Verify your mobile", false);
-        LinearLayout card = card();
-        paragraph(card, "Enter the SMS code sent to " + mobile + " and choose a password for future sign-ins.");
-        EditText code = field(card, "SMS verification code", "", InputType.TYPE_CLASS_NUMBER, "");
-        code.setAutofillHints("smsOTPCode");
-        EditText password = passwordField(card, true);
-        addButton(card, signup ? "Create account" : "Save password and sign in", true, () -> {
-            String secret = password.getText().toString();
-            if (!value(code).matches("[0-9]{4,10}")) { code.setError("Enter the verification code."); return; }
-            if (secret.trim().isEmpty() || secret.codePointCount(0, secret.length()) < 15) {
-                password.setError("Enter a password of at least 15 characters.");
+        addButton(card, signup ? "Send verification code" : "Log in", true, () -> {
+            String number = value(mobile).replaceAll("[ ()-]", "");
+            if (number.startsWith("+91")) number = number.substring(3);
+            if (!number.matches("[6-9][0-9]{9}")) { mobile.setError("Enter a valid 10-digit Indian mobile number."); return; }
+            FirebaseAuth auth = phoneAuth();
+            if (auth == null) {
+                report("Phone verification is unavailable in this app build.", true);
                 return;
             }
-            JSONObject data = object("challengeId", challenge, "code", value(code), "name", profile.opt("name"),
-                    "address", profile.opt("address"), "email", profile.opt("email"), "password", secret);
-            request("POST", "/auth/verify", data, this::finishSignIn);
+            var user = auth.getCurrentUser();
+            if (!signup && user != null && ("+91" + number).equals(user.getPhoneNumber())) {
+                showVerifiedPhone(auth);
+                return;
+            }
+            if (user != null) auth.signOut();
+            sendPhoneCode(auth, number, signup);
         });
-        addButton(card, "Change details or request a new code", false, () -> showPasswordSetup(signup, mobile));
-        addButton(card, "Back to sign in", false, () -> showAuth(false));
+        if (signup) addButton(card, "Back to login", false, this::returnToLogin);
+        else addButton(card, "Sign up", false, () -> showAuth(true));
+        addButton(card, "Privacy policy", false, () -> openAccountPage("#privacy"));
     }
 
-    private EditText passwordField(LinearLayout card, boolean setup) {
-        EditText password = field(card, setup ? "New password" : "Password", setup ? "At least 15 characters" : "",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, "");
-        password.setFilters(new InputFilter[]{new InputFilter.LengthFilter(128)});
-        password.setAutofillHints(setup ? "newPassword" : View.AUTOFILL_HINT_PASSWORD);
-        return password;
+    private void sendPhoneCode(FirebaseAuth auth, String number, boolean signup) {
+        int attempt = ++phoneAttempt;
+        requestedPhone = number;
+        busy = true;
+        report("Requesting a verification code…", false);
+        PhoneAuthProvider.verifyPhoneNumber(PhoneAuthOptions.newBuilder(auth)
+                .setPhoneNumber("+91" + number)
+                .setTimeout(60L, TimeUnit.SECONDS)
+                .setActivity(this)
+                .setCallbacks(new PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
+                    @Override public void onVerificationCompleted(PhoneAuthCredential credential) {
+                        if (currentAttempt(attempt) && !busyWithCredential) confirmPhone(auth, attempt, credential);
+                    }
+
+                    @Override public void onVerificationFailed(FirebaseException failure) {
+                        if (!currentAttempt(attempt) || busyWithCredential) return;
+                        requestedPhone = null;
+                        busy = false;
+                        if (failure instanceof FirebaseAuthException authFailure
+                                && "ERROR_OPERATION_NOT_ALLOWED".equals(authFailure.getErrorCode())) {
+                            report("Phone sign-in is disabled for this app. Contact Vasu Traders support.", true);
+                        } else {
+                            report(failure instanceof FirebaseTooManyRequestsException
+                                    ? "Too many requests. Wait before requesting another code."
+                                    : "Unable to send a verification code. Check your number and try again.", true);
+                        }
+                    }
+
+                    @Override public void onCodeSent(String verificationId, PhoneAuthProvider.ForceResendingToken resendToken) {
+                        if (!currentAttempt(attempt) || busyWithCredential) return;
+                        busy = false;
+                        MainActivity.this.verificationId = verificationId;
+                        showCode(auth, attempt, number, verificationId, signup);
+                    }
+                }).build());
+    }
+
+    private boolean currentAttempt(int attempt) {
+        return !isDestroyed() && phoneAttempt == attempt;
+    }
+
+    private void showCode(FirebaseAuth auth, int attempt, String number, String verificationId, boolean signup) {
+        authSubpage = true;
+        shell("Verify your mobile", false);
+        LinearLayout card = card();
+        paragraph(card, "Enter the SMS code sent to +91 " + number + ".");
+        EditText code = field(card, "SMS verification code", "", InputType.TYPE_CLASS_NUMBER, "");
+        code.setAutofillHints("smsOTPCode");
+        addButton(card, "Verify code", true, () -> {
+            String entered = value(code);
+            if (!entered.matches("[0-9]{6}")) { code.setError("Enter the 6-digit code."); return; }
+            confirmPhone(auth, attempt, PhoneAuthProvider.getCredential(verificationId, entered));
+        });
+        addButton(card, "Change mobile number or request a new code", false, () -> showAuth(signup));
+        addButton(card, "Back to login", false, this::returnToLogin);
+    }
+
+    private void confirmPhone(FirebaseAuth auth, int attempt, PhoneAuthCredential credential) {
+        busyWithCredential = true;
+        busy = true;
+        report("Verifying your mobile number…", false);
+        auth.signInWithCredential(credential).addOnCompleteListener(signedIn -> {
+            if (!currentAttempt(attempt)) return;
+            busyWithCredential = false;
+            busy = false;
+            if (!signedIn.isSuccessful() || signedIn.getResult().getUser() == null) {
+                report("Unable to verify that code. Try again or request a new code.", true);
+                return;
+            }
+            phoneAttempt++;
+            if (signupFlow) showRegistration(auth);
+            else showVerifiedPhone(auth);
+        });
+    }
+
+    private void showVerifiedPhone(FirebaseAuth auth) {
+        authSubpage = true;
+        verifiedPhone = true;
+        shell("Mobile number verified", false);
+        LinearLayout card = card();
+        JSONObject details = object();
+        addButton(card, "Continue", true, () -> exchangePhone(auth, details));
+        addButton(card, "Use a different mobile number", false, this::returnToLogin);
+        exchangePhone(auth, details);
+    }
+
+    private void exchangePhone(FirebaseAuth auth, JSONObject details) {
+        var user = auth.getCurrentUser();
+        if (user == null) {
+            returnToLogin();
+            report("Verify your mobile number again to continue.", true);
+            return;
+        }
+        int attempt = phoneAttempt;
+        busy = true;
+        report("Connecting to Vasu Traders…", false);
+        user.getIdToken(false).addOnCompleteListener(tokenResult -> {
+            if (!currentAttempt(attempt)) return;
+            busy = false;
+            if (tokenResult.getException() instanceof FirebaseAuthInvalidUserException) {
+                returnToLogin();
+                report("Verify your mobile number again to continue.", true);
+                return;
+            }
+            if (!tokenResult.isSuccessful() || tokenResult.getResult().getToken() == null) {
+                report("Unable to complete mobile verification. Try again.", true);
+                return;
+            }
+            JSONObject payload = object("name", details.opt("name"), "address", details.opt("address"),
+                    "email", details.opt("email"));
+            put(payload, "idToken", tokenResult.getResult().getToken());
+            request("POST", IDENTITY_SIGN_IN, payload, response -> {
+                JSONObject result = (JSONObject) response;
+                if (result.optBoolean("registrationRequired")) {
+                    if (signupFlow) showRegistration(auth);
+                    else showSignupPrompt(auth);
+                    return;
+                }
+                JSONObject signedIn = result.optJSONObject("session");
+                if (signedIn == null) throw new IllegalStateException("Missing Traders session");
+                finishSignIn(signedIn);
+            });
+        });
+    }
+
+    private void showSignupPrompt(FirebaseAuth auth) {
+        shell("Partner account not found", false);
+        LinearLayout card = card();
+        paragraph(card, "There is no partner account for this verified mobile number.");
+        addButton(card, "Sign up", true, () -> showRegistration(auth));
+        addButton(card, "Use a different mobile number", false, this::returnToLogin);
+    }
+
+    private void showRegistration(FirebaseAuth auth) {
+        authSubpage = true;
+        signupFlow = true;
+        verifiedPhone = true;
+        registrationForm = true;
+        shell("Sign up", false);
+        LinearLayout card = card();
+        paragraph(card, "Mobile number verified.");
+        EditText name = field(card, "Business name", "", textInput(), "");
+        EditText address = field(card, "Business location", "Street address, city and PIN code", addressInput(), "");
+        EditText email = field(card, "Email (optional)", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, "");
+        addButton(card, "Sign up", true, () -> {
+            if (value(name).isEmpty()) { name.setError("Enter a name."); return; }
+            if (value(address).isEmpty()) { address.setError("Enter an address."); return; }
+            exchangePhone(auth, object("name", value(name), "address", value(address),
+                    "email", value(email).isEmpty() ? null : value(email)));
+        });
+        addButton(card, "Use a different mobile number", false, this::returnToLogin);
     }
 
     private void finishSignIn(Object response) {
@@ -147,7 +324,7 @@ public final class MainActivity extends ComponentActivity {
         if (saveSession()) navigate(homeTab());
         else {
             session = null;
-            showAuth(false);
+            returnToLogin();
             report("Unable to save your session. Please sign in again.", true);
         }
     }
@@ -176,7 +353,36 @@ public final class MainActivity extends ComponentActivity {
     private void addMaterial() {
         shell("Add material", true);
         LinearLayout card = card();
-        EditText name = field(card, "Material name", "Sand", textInput(), "");
+        String[] materials = getResources().getStringArray(R.array.building_materials);
+        int otherMaterial = java.util.Arrays.asList(materials).indexOf(getString(R.string.other_material));
+        Spinner material = new Spinner(this, Spinner.MODE_DROPDOWN);
+        material.setId(View.generateViewId());
+        material.setMinimumHeight(dp(48));
+        TextView materialLabel = label("Material");
+        materialLabel.setLabelFor(material.getId());
+        card.addView(materialLabel);
+        material.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, materials));
+        card.addView(material);
+        LinearLayout customMaterial = column();
+        EditText customName = field(customMaterial, "Material name", "Enter a material name", textInput(), "");
+        customMaterial.setVisibility(View.GONE);
+        card.addView(customMaterial);
+        LinearLayout companyField = column();
+        EditText company = field(companyField, "Company name (optional)", "e.g. Tata", textInput(), "");
+        companyField.setVisibility(View.GONE);
+        card.addView(companyField);
+        material.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View item, int position, long id) {
+                customMaterial.setVisibility(position == otherMaterial ? View.VISIBLE : View.GONE);
+                company.setText("");
+                companyField.setVisibility(position > 0 && offersCompanyName(materials[position])
+                        ? View.VISIBLE : View.GONE);
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {
+                customMaterial.setVisibility(View.GONE);
+                companyField.setVisibility(View.GONE);
+            }
+        });
         TextView unitLabel = label("Quantity type");
         card.addView(unitLabel);
         Spinner units = new Spinner(this);
@@ -193,14 +399,36 @@ public final class MainActivity extends ComponentActivity {
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
         addButton(card, "Save availability", true, () -> {
-            if (value(name).isEmpty() || value(name).length() > 100) { name.setError("Enter a material name of up to 100 characters."); return; }
+            int selection = material.getSelectedItemPosition();
+            if (selection <= 0) {
+                report("Select a material.", true);
+                return;
+            }
+            String name = selection == otherMaterial ? value(customName) : materials[selection];
+            if (name.isEmpty() || name.length() > 100) {
+                customName.setError("Enter a material name of up to 100 characters.");
+                return;
+            }
+            String companyName = offersCompanyName(materials[selection]) ? value(company) : "";
+            String listingName = companyName.isEmpty() ? name : name + " (" + companyName + ")";
+            if (listingName.length() > 100) {
+                company.setError("Shorten the material or company name to fit the listing.");
+                return;
+            }
             String unit = UNIT_NAMES[units.getSelectedItemPosition()];
             BigDecimal qty = quantity(amount, unit, true);
             if (qty == null) return;
-            request("POST","/partner/inventory", object("name", value(name), "unit", unit, "quantity", plain(qty)),
+            request("POST","/partner/inventory", object("name", listingName, "unit", unit, "quantity", plain(qty)),
                     response -> { navigate(STOCK); Toast.makeText(this, "Availability saved", Toast.LENGTH_SHORT).show(); });
         });
         addButton(card,"Back to inventory",false, () -> navigate(STOCK));
+    }
+
+    private static boolean offersCompanyName(String material) {
+        return switch (material) {
+            case "Sand", "Manufactured Sand (M-Sand)", "Plaster Sand", "Bricks", "Fly Ash Bricks", "Brick Chips" -> false;
+            default -> true;
+        };
     }
 
     private void stockEntry(JSONObject stock) {
@@ -278,17 +506,66 @@ public final class MainActivity extends ComponentActivity {
     private void signOut() {
         new AlertDialog.Builder(this).setTitle("Sign out?")
                 .setNegativeButton("Stay signed in", null).setPositiveButton("Sign out", (dialog, which) -> {
-                    request("DELETE","/auth/session",null, ignored -> clearSession());
+                    String previousToken = token();
+                    clearSession();
+                    if (previousToken != null) worker.execute(() -> {
+                        try { api.call("DELETE", "/auth/session", null, previousToken); }
+                        catch (Exception ignored) {
+                            // Local sign-out is complete. An unreachable server session expires on its own.
+                        }
+                    });
                 }).show();
     }
 
     private void clearSession() {
         storage.clear();
         session = null;
-        showAuth(false);
+        returnToLogin();
+    }
+
+    private void renewSession(Runnable retry) {
+        FirebaseAuth auth = phoneAuth();
+        var user = auth == null ? null : auth.getCurrentUser();
+        if (user == null) {
+            clearSession();
+            return;
+        }
+        busy = true;
+        report("Restoring your session…", false);
+        user.getIdToken(true).addOnCompleteListener(result -> {
+            if (isDestroyed()) return;
+            busy = false;
+            if (result.getException() instanceof FirebaseAuthInvalidUserException) {
+                clearSession();
+                return;
+            }
+            if (!result.isSuccessful() || result.getResult().getToken() == null) {
+                report("Unable to restore your session. Try again when connected.", true);
+                return;
+            }
+            request("POST", IDENTITY_SIGN_IN, object("idToken", result.getResult().getToken()), response -> {
+                JSONObject renewed = ((JSONObject) response).optJSONObject("session");
+                JSONObject previousAccount = session.optJSONObject("account");
+                JSONObject renewedAccount = renewed == null ? null : renewed.optJSONObject("account");
+                if (previousAccount == null || renewedAccount == null
+                        || previousAccount.optLong("id", -1) != renewedAccount.optLong("id", -2)) {
+                    clearSession();
+                    return;
+                }
+                String renewedToken = renewed.optString("token");
+                if (renewedToken.isEmpty()) throw new IllegalStateException("Missing Traders session token");
+                put(session, "token", renewedToken);
+                put(session, "account", renewedAccount);
+                if (saveSession()) retry.run();
+            }, false);
+        });
     }
 
     private void request(String method, String path, JSONObject body, Consumer<Object> success) {
+        request(method, path, body, success, true);
+    }
+
+    private void request(String method, String path, JSONObject body, Consumer<Object> success, boolean canRenew) {
         if (busy) return;
         busy = true;
         report("Working…", false);
@@ -307,7 +584,13 @@ public final class MainActivity extends ComponentActivity {
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     busy = false;
-                    if (failure instanceof TraderApi.ApiError error && error.status == 401 && token != null) clearSession();
+                    if (failure instanceof TraderApi.ApiError error && error.status == 401 && token != null) {
+                        if (canRenew) {
+                            renewSession(() -> request(method, path, body, success, false));
+                            return;
+                        }
+                        clearSession();
+                    }
                     report(failure instanceof TraderApi.ApiError ? failure.getMessage() : "Unable to connect. Try again.", true);
                 });
             }
