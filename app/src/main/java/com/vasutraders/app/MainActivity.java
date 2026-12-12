@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
@@ -37,6 +38,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 public final class MainActivity extends ComponentActivity {
+    private static final String PHONE_AUTH_LOG = "TradersPhoneAuth";
     private static final int INK = 0xff1b2b22, MUTED = 0xff53665a, ACCENT = 0xff087c35,
             CANVAS = 0xfff5f7f3, WHITE = 0xffffffff, STROKE = 0xffe0e8de;
     private static final String[] UNIT_NAMES = {"TON", "CFT", "KG", "TRACTOR", "TRUCK"};
@@ -96,7 +98,7 @@ public final class MainActivity extends ComponentActivity {
         if (session == null && requestedPhone != null && verificationId == null
                 && !busyWithCredential && !verifiedPhone) {
             FirebaseAuth auth = phoneAuth();
-            if (auth != null) sendPhoneCode(auth, requestedPhone, signupFlow);
+            if (auth != null) sendPhoneCode(auth, requestedPhone, signupFlow, phoneAttempt);
         }
     }
 
@@ -144,7 +146,7 @@ public final class MainActivity extends ComponentActivity {
                 : "Enter the mobile number registered to your partner account.");
         EditText mobile = field(card, "Mobile number", "10-digit mobile number", InputType.TYPE_CLASS_PHONE, "");
         mobile.setAutofillHints(View.AUTOFILL_HINT_USERNAME);
-        addButton(card, signup ? "Send verification code" : "Log in", true, () -> {
+        addButton(card, "Send verification code", true, () -> {
             String number = value(mobile).replaceAll("[ ()-]", "");
             if (number.startsWith("+91")) number = number.substring(3);
             if (!number.matches("[6-9][0-9]{9}")) { mobile.setError("Enter a valid 10-digit Indian mobile number."); return; }
@@ -159,15 +161,15 @@ public final class MainActivity extends ComponentActivity {
                 return;
             }
             if (user != null) auth.signOut();
-            sendPhoneCode(auth, number, signup);
+            sendPhoneCode(auth, number, signup, ++phoneAttempt);
         });
         if (signup) addButton(card, "Back to login", false, this::returnToLogin);
         else addButton(card, "Sign up", false, () -> showAuth(true));
         addButton(card, "Privacy policy", false, () -> openAccountPage("#privacy"));
     }
 
-    private void sendPhoneCode(FirebaseAuth auth, String number, boolean signup) {
-        int attempt = ++phoneAttempt;
+    private void sendPhoneCode(FirebaseAuth auth, String number, boolean signup, int attempt) {
+        if (BuildConfig.DEBUG) Log.d(PHONE_AUTH_LOG, requestedPhone == null ? "Request started" : "Request resumed");
         requestedPhone = number;
         busy = true;
         report("Requesting a verification code…", false);
@@ -177,11 +179,17 @@ public final class MainActivity extends ComponentActivity {
                 .setActivity(this)
                 .setCallbacks(new PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
                     @Override public void onVerificationCompleted(PhoneAuthCredential credential) {
+                        if (BuildConfig.DEBUG) Log.d(PHONE_AUTH_LOG, "Automatic verification received");
                         if (currentAttempt(attempt) && !busyWithCredential) confirmPhone(auth, attempt, credential);
                     }
 
                     @Override public void onVerificationFailed(FirebaseException failure) {
-                        if (!currentAttempt(attempt) || busyWithCredential) return;
+                        if (BuildConfig.DEBUG) {
+                            String reason = failure instanceof FirebaseAuthException authFailure
+                                    ? authFailure.getErrorCode() : failure.getClass().getSimpleName();
+                            Log.w(PHONE_AUTH_LOG, "Request failed: " + reason);
+                        }
+                        if (!currentAttempt(attempt) || busyWithCredential || verificationId != null) return;
                         requestedPhone = null;
                         busy = false;
                         if (failure instanceof FirebaseAuthException authFailure
@@ -195,10 +203,20 @@ public final class MainActivity extends ComponentActivity {
                     }
 
                     @Override public void onCodeSent(String verificationId, PhoneAuthProvider.ForceResendingToken resendToken) {
-                        if (!currentAttempt(attempt) || busyWithCredential) return;
-                        busy = false;
+                        openCodeEntry(verificationId);
+                    }
+
+                    @Override public void onCodeAutoRetrievalTimeOut(String verificationId) {
+                        openCodeEntry(verificationId);
+                    }
+
+                    private void openCodeEntry(String verificationId) {
+                        if (!currentAttempt(attempt) || MainActivity.this.verificationId != null) return;
                         MainActivity.this.verificationId = verificationId;
+                        busy = busyWithCredential;
                         showCode(auth, attempt, number, verificationId, signup);
+                        if (BuildConfig.DEBUG) Log.d(PHONE_AUTH_LOG, "Code entry opened");
+                        if (busyWithCredential) report("Verifying your mobile number…", false);
                     }
                 }).build());
     }
@@ -232,9 +250,11 @@ public final class MainActivity extends ComponentActivity {
             busyWithCredential = false;
             busy = false;
             if (!signedIn.isSuccessful() || signedIn.getResult().getUser() == null) {
+                if (BuildConfig.DEBUG) Log.w(PHONE_AUTH_LOG, "Code verification failed");
                 report("Unable to verify that code. Try again or request a new code.", true);
                 return;
             }
+            if (BuildConfig.DEBUG) Log.d(PHONE_AUTH_LOG, "Code verified");
             phoneAttempt++;
             if (signupFlow) showRegistration(auth);
             else showVerifiedPhone(auth);
